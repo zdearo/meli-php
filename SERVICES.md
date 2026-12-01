@@ -183,7 +183,7 @@ $response = Meli::searchItem()->byUserItems(123456789);
 
 #### `multiGetItems(array $itemIds, array $attributes = []): array<Product>`
 
-Get multiple items by IDs. Returns an array of `Product` DTOs.
+Get multiple items by IDs using `/items/bulk`. Returns `Product` DTOs for successful entries only. Pass bare field names (such as `price`) in `$attributes`; the SDK adds the API's `body.` prefix and preserves the item ID even when it is not requested.
 
 ```php
 $products = Meli::searchItem()->multiGetItems(['MLB123', 'MLB456']);
@@ -194,11 +194,13 @@ foreach ($products as $product) {
 
 #### `multiGetUsers(array $userIds): array<User>`
 
-Get multiple users by IDs. Returns an array of `User` DTOs.
+Get multiple users by IDs using `/users/bulk`. Returns `User` DTOs for successful entries only.
 
 ```php
 $users = Meli::searchItem()->multiGetUsers([123456, 789012]);
 ```
+
+Both bulk methods return an empty array for an empty input or when every entry in a successful batch response failed. Request-level errors still throw.
 
 ---
 

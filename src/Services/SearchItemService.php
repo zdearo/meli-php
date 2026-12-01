@@ -3,10 +3,11 @@
 namespace Zdearo\Meli\Services;
 
 use Illuminate\Http\Client\Response;
-use Zdearo\Meli\DTO\SearchResult;
 use Zdearo\Meli\DTO\Product;
+use Zdearo\Meli\DTO\SearchResult;
 use Zdearo\Meli\DTO\User;
 use Zdearo\Meli\Enums\MarketplaceEnum;
+use Zdearo\Meli\Exceptions\MeliException;
 use Zdearo\Meli\Support\ApiRequest;
 use Zdearo\Meli\Support\LazyPaginator;
 
@@ -158,51 +159,97 @@ class SearchItemService
     }
 
     /**
-     * Get multiple items by their IDs.
+     * Get multiple items by their IDs. Failed entries are omitted.
      *
      * @param  array<int, string>  $itemIds  The item IDs
      * @param  array<int, string>  $attributes  The attributes to include (optional)
      * @return array<Product> The items as Product DTOs
      *
-     * @throws \Zdearo\Meli\Exceptions\MeliException If the request fails
+     * @throws MeliException If the request fails or the response is malformed
      */
     public function multiGetItems(array $itemIds, array $attributes = []): array
     {
-        $query = ['ids' => implode(',', $itemIds)];
+        $query = [];
 
         if (! empty($attributes)) {
-            $query['attributes'] = implode(',', $attributes);
+            $query['attributes'] = implode(',', array_map(
+                fn (string $attribute) => str_starts_with($attribute, 'body.') ? $attribute : 'body.'.$attribute,
+                $attributes,
+            ));
         }
 
-        $data = ApiRequest::get('items')
-            ->withQuery($query)
-            ->send()
-            ->json();
-
-        return array_map(
-            fn (array $item) => Product::fromArray($item['body'] ?? $item),
-            $data
-        );
+        return array_map(Product::fromArray(...), $this->bulkLookup('items/bulk', $itemIds, $query));
     }
 
     /**
-     * Get multiple users by their IDs.
+     * Get multiple users by their IDs. Failed entries are omitted.
      *
      * @param  array<int, int>  $userIds  The user IDs
      * @return array<User> The users as User DTOs
      *
-     * @throws \Zdearo\Meli\Exceptions\MeliException If the request fails
+     * @throws MeliException If the request fails or the response is malformed
      */
     public function multiGetUsers(array $userIds): array
     {
-        $data = ApiRequest::get('users')
-            ->withQuery(['ids' => implode(',', $userIds)])
-            ->send()
-            ->json();
+        return array_map(User::fromArray(...), $this->bulkLookup('users/bulk', $userIds));
+    }
 
-        return array_map(
-            fn (array $user) => User::fromArray($user['body'] ?? $user),
-            $data
+    /**
+     * @param  array<int, int|string>  $ids
+     * @param  array<string, string>  $query
+     * @return list<array<string, mixed>>
+     */
+    private function bulkLookup(string $endpoint, array $ids, array $query = []): array
+    {
+        if ($ids === []) {
+            return [];
+        }
+
+        $response = ApiRequest::get($endpoint)
+            ->withQuery(['ids' => implode(',', $ids)] + $query)
+            ->send();
+        $entries = $response->json();
+        $invalidResponse = fn () => new MeliException(
+            "Malformed Mercado Libre bulk response from /{$endpoint}.",
+            $response->status(),
+            'invalid_bulk_response',
+            [],
         );
+
+        if (! is_array($entries) || ! array_is_list($entries)) {
+            throw $invalidResponse();
+        }
+
+        $results = [];
+
+        foreach ($entries as $entry) {
+            if (! is_array($entry)) {
+                throw $invalidResponse();
+            }
+
+            // Accept both the new item envelope and the legacy-style user envelope.
+            $status = $entry['status_code'] ?? $entry['code'] ?? null;
+            if ($status !== null && ! is_numeric($status)) {
+                throw $invalidResponse();
+            }
+
+            if ($status !== null && ($status < 200 || $status >= 300)) {
+                continue;
+            }
+
+            $body = $status !== null || array_key_exists('body', $entry) ? ($entry['body'] ?? null) : $entry;
+            if (! is_array($body)) {
+                throw $invalidResponse();
+            }
+
+            $body['id'] ??= $entry['id'] ?? null;
+            if (! isset($body['id'])) {
+                throw $invalidResponse();
+            }
+
+            $results[] = $body;
+        }
+
+        return $results;
     }
 }
